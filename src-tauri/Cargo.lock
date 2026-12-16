@@ -1210,7 +1210,7 @@ dependencies = [
 
 [[package]]
 name = "gido"
-version = "1.8.20"
+version = "1.8.21"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
