@@ -140,7 +140,10 @@ try {
 }
 
 # Update Cargo.lock
-Write-Host "[*] Running cargo generate-lockfile..." -ForegroundColor Cyan
+# NOTE: Do NOT use `cargo generate-lockfile` here — it re-resolves every dependency
+# to its latest version. `cargo update --workspace` only updates the workspace's own
+# package entry (gido) to match the new Cargo.toml version and keeps all deps pinned.
+Write-Host "[*] Running cargo update --workspace..." -ForegroundColor Cyan
 try {
     $srcTauriDir = Join-Path $rootDir "src-tauri"
     Push-Location $srcTauriDir
@@ -148,7 +151,7 @@ try {
     # which PowerShell treats as terminating errors under $ErrorActionPreference = "Stop"
     $prevEAP = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $output = & cargo generate-lockfile 2>&1
+    $output = & cargo update --workspace 2>&1
     $cargoExit = $LASTEXITCODE
     $ErrorActionPreference = $prevEAP
     Pop-Location
@@ -161,7 +164,7 @@ try {
     $ErrorActionPreference = $prevEAP
     Pop-Location -ErrorAction SilentlyContinue
     Write-Host "[!] Warning: Failed to update Cargo.lock: $_" -ForegroundColor Yellow
-    Write-Host "    You may need to run 'cargo generate-lockfile' manually in src-tauri/" -ForegroundColor Yellow
+    Write-Host "    You may need to run 'cargo update --workspace' manually in src-tauri/" -ForegroundColor Yellow
 }
 
 Write-Host ""
