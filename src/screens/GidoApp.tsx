@@ -26,7 +26,7 @@ import type { ShopSettings } from "../types/shopSettings";
 
 import { logInfo, logError } from "../logs/logging";
 
-import { SakaikitahanadaLayout, SakaikitahanadaVLayout, SuzakaLayout } from "./layouts";
+import { SakaikitahanadaLayout, SakaikitahanadaVLayout, SuzakaLayout, TendoLayout } from "./layouts";
 import type { LayoutProps } from "./layouts";
 
 // --------------------------------------------------------------------------
@@ -37,6 +37,7 @@ const LAYOUT_MAP: Record<MallId, React.FC<LayoutProps>> = {
   "sakaikitahanada-v": SakaikitahanadaVLayout,
   suzaka: SuzakaLayout,
   tsuminami: SakaikitahanadaVLayout, // Same horizontal-video + shop-list + floor-map structure
+  tendo: TendoLayout, // Same layout as sakaikitahanada, with 天童's floor maps
 };
 
 // --------------------------------------------------------------------------
