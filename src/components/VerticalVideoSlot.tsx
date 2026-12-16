@@ -2,10 +2,10 @@
 import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useCurrentAsset } from '../hooks/useCurrentAsset';
-import { logWarn, logError, logDebug } from '../logs/logging';
+import { logWarn, logError, logDebug, logInfo } from '../logs/logging';
 import { OptimizedVideo } from './OptimizedVideo';
 import { useAudioSettingsContext } from '../contexts/AudioSettingsContext';
-import { appendWonderFlowSeed } from '../utils/wonderflowSeed';
+import { appendWonderFlowSeed, fetchWonderFlowSeed } from '../utils/wonderflowSeed';
 
 const MAX_RETRY_COUNT = 5;
 const INITIAL_RETRY_DELAY_MS = 1000;
@@ -174,6 +174,31 @@ const VerticalVideoSlot: React.FC = () => {
     return () => window.removeEventListener('message', handleMessage);
   }, [iframeSrc, iframeActive, sendWebfeedActivate]);
 
+  // 0. 次のアセットがWEB連携コンテンツだと判明した時点で、WonderFlowの保存値(記事の再開位置)を
+  // 先に取得しておく。WonderFlowは枠の再生開始から約1.5秒で保存値を「今回の最初の記事」に
+  // 書き換えるため、枠が始まってから読むと1記事先から始まってしまう。今の枠を再生している間なら、
+  // 次の枠の保存値は「前回最後に表示した記事」のまま。iframeのプリロード(1.)は今の枠もiframe対象だと
+  // 動かない(WEB連携コンテンツが連続するタイムライン)ため、それとは独立して行う。
+  const prefetchedSeedRef = React.useRef<{ mediaId: string; seed: Promise<string | null> } | null>(null);
+  React.useEffect(() => {
+    if (!nextAsset || !isWebFeedAsset(nextAsset)) return;
+    if (prefetchedSeedRef.current?.mediaId === nextAsset.id) return;
+    prefetchedSeedRef.current = {
+      mediaId: nextAsset.id,
+      seed: fetchWonderFlowSeed(nextAsset.id, 'next'),
+    };
+  }, [nextAsset]);
+
+  // 指定アセット向けに先取りした保存値があればそれを、無ければ今から取得する
+  const resolveSeed = React.useCallback(
+    (mediaId: string, which: 'next' | 'current'): { seed: Promise<string | null>; source: 'prefetch' | 'live' } => {
+      const pre = prefetchedSeedRef.current;
+      if (pre && pre.mediaId === mediaId) return { seed: pre.seed, source: 'prefetch' };
+      return { seed: fetchWonderFlowSeed(mediaId, which), source: 'live' };
+    },
+    [],
+  );
+
   // 1. 次のアセットがURL/WEB連携コンテンツだと判明した瞬間に裏側で事前読み込みを開始する
   // (※どちらもロードに時間がかかるため、引き続きプリロードを行います。WEB連携コンテンツは
   // 展開先ファイルの存在確認が取れてからiframeへ読み込む)
@@ -201,11 +226,14 @@ const VerticalVideoSlot: React.FC = () => {
 
         if (isWebFeedAsset(nextAsset)) {
           logDebug('WEBFEED', 'WEB連携コンテンツのプリロードを開始', { slotKey, rawPath: nextAsset.rawPath, src: nextAsset.src });
+          // 記事の再開位置をWonderFlowに合わせる(取得できなければ元のURLのまま)。
+          // 0.の先取り分を同期的に確保してから待つ(待っている間に次の先取りで上書きされても影響しない)
+          const { seed, source } = resolveSeed(nextAsset.id, 'next');
           waitForWebFeedEntry(nextAsset.rawPath, nextAsset.id).then(async exists => {
             if (!exists) return;
-            // 記事の再開位置をWonderFlowに合わせる(取得できなければ元のURLのまま)
-            const seeded = await appendWonderFlowSeed(nextAsset.src as string, nextAsset.id, 'next');
-            activate(seeded);
+            const seedValue = await seed;
+            logInfo('WEBFEED', 'WEB連携コンテンツを読み込む(プリロード)', { mediaId: nextAsset.id, seeded: !!seedValue, source });
+            activate(appendWonderFlowSeed(nextAsset.src as string, seedValue));
           });
         } else {
           logDebug('CMS_DELIVERY', 'Preloading link content for upcoming slot', { slotKey, src: nextAsset.src });
@@ -213,7 +241,7 @@ const VerticalVideoSlot: React.FC = () => {
         }
       }
     }
-  }, [asset?.id, asset?.startTime, nextAsset?.id, nextAsset?.src]);
+  }, [asset?.id, asset?.startTime, nextAsset?.id, nextAsset?.src, resolveSeed]);
 
   // 2. ブラウザが描画する直前に、iframeを前面（アクティブ）に切り替える
   // WEB連携コンテンツはプリロードが間に合わなかった場合に備え、活性化前に展開先ファイルの
@@ -245,14 +273,17 @@ const VerticalVideoSlot: React.FC = () => {
       }
       setIframeActive(false);
       let cancelled = false;
+      // 記事の再開位置をWonderFlowに合わせる。0.で先取りした保存値を同期的に確保する
+      // (直後に0.が次の枠の先取りで上書きするため)。先取りが無い場合だけ今から取得するが、
+      // WonderFlowが既にこの枠の再生を始めていると1記事先から始まることがある。
+      const { seed, source } = resolveSeed(asset.id, 'current');
       waitForWebFeedEntry(asset.rawPath, asset.id).then(async exists => {
         if (cancelled || !exists) return;
-        // 記事の再開位置をWonderFlowに合わせる(プリロードが間に合わなかった場合。
-        // WonderFlow側が既にこの枠の再生を始めていると、1記事先から始まることがある)
-        const seeded = await appendWonderFlowSeed(asset.src, asset.id, 'current');
+        const seedValue = await seed;
         if (cancelled) return;
+        logInfo('WEBFEED', 'WEB連携コンテンツを読み込む', { mediaId: asset.id, seeded: !!seedValue, source });
         // キャッシュバスターを付ける(理由は上のpreload effect内コメント参照)
-        setIframeSrc(withCacheBuster(seeded));
+        setIframeSrc(withCacheBuster(appendWonderFlowSeed(asset.src, seedValue)));
         setIframeAssetId(asset.id);
         setIframeActive(true);
       });
@@ -260,7 +291,7 @@ const VerticalVideoSlot: React.FC = () => {
     }
 
     setIframeActive(false);
-  }, [asset?.id, asset?.mediaType, asset?.src, iframeAssetId, iframeSrc]);
+  }, [asset?.id, asset?.mediaType, asset?.src, iframeAssetId, iframeSrc, resolveSeed]);
 
   // 3. 今のコンテンツも次のコンテンツもiframe対象でなくなった場合、速やかにiframeを破棄してメモリを空ける
   React.useEffect(() => {
