@@ -120,6 +120,9 @@ export const FLOOR_ROWS_PER_COL: Record<string, number> = {
 export const TIMELINE_STREAM_URL =
   import.meta.env.VITE_TIMELINE_STREAM_URL ?? "http://localhost:48080/api/timeline/stream";
 
+// Timeline REST endpoint on the same local API (WEB連携コンテンツの再開位置をWonderFlowに合わせるために使う)
+export const TIMELINE_API_URL = TIMELINE_STREAM_URL.replace(/\/stream$/, "");
+
 // Polling intervals
 export const POLLING_INTERVALS = {
   IMAGE_CHECK_MS: 5 * 60 * 1000, // 5 minutes
