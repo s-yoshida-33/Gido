@@ -693,19 +693,29 @@ fn find_wonderflow_scope(timeline_json: &serde_json::Value, media_id: &str, whic
 }
 
 /// WEB連携コンテンツの iframe URL に付ける `#wfseed=` の値(hex(utf8 json))を返す。
-/// WonderFlow のタイムラインAPIが応答しない、該当アイテム・保存値が無い等の場合は None
-/// (呼び出し側は従来どおりのURLのまま読み込む)。メインスレッドを塞がないよう async とする。
+/// 取得できない場合は理由コードを Err で返す(呼び出し側はログに残し、従来どおりのURLのまま読み込む)。
+///   timeline_unavailable / timeline_invalid / item_not_found / no_saved_state
+/// メインスレッドを塞がないよう async とする。
 #[tauri::command]
-async fn wonderflow_webfeed_seed(timeline_url: String, media_id: String, which: String) -> Option<String> {
+async fn wonderflow_webfeed_seed(timeline_url: String, media_id: String, which: String) -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
+        .timeout(std::time::Duration::from_secs(3))
         .build()
-        .ok()?;
-    let body = client.get(&timeline_url).send().await.ok()?.text().await.ok()?;
-    let timeline_json: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let scope = find_wonderflow_scope(&timeline_json, &media_id, &which)?;
-    let values = read_wonderflow_web_state(&scope)?;
-    Some(values.bytes().map(|b| format!("{:02x}", b)).collect())
+        .map_err(|_| "timeline_unavailable".to_string())?;
+    let body = client
+        .get(&timeline_url)
+        .send()
+        .await
+        .map_err(|_| "timeline_unavailable".to_string())?
+        .text()
+        .await
+        .map_err(|_| "timeline_unavailable".to_string())?;
+    let timeline_json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "timeline_invalid".to_string())?;
+    let scope = find_wonderflow_scope(&timeline_json, &media_id, &which)
+        .ok_or_else(|| "item_not_found".to_string())?;
+    let values = read_wonderflow_web_state(&scope).ok_or_else(|| "no_saved_state".to_string())?;
+    Ok(values.bytes().map(|b| format!("{:02x}", b)).collect())
 }
 
 /// メインウィンドウを tauri.conf.json の設定(`create: false`)から作成し、

@@ -3,35 +3,40 @@
 // WonderFlowが保存している「前回最後に表示した記事」をRust側(wonderflow_webfeed_seed)で取得し、
 // iframeのURLに`#wfseed=`として付ける。iframe内ではRust側で全フレームに登録したブリッジが
 // これを`window.wonderFlow.getState`としてテンプレートへ渡す。
-// 取得できない場合は元のURLのまま返し、テンプレートは従来どおりlocalStorageから再開する。
+// 取得できない場合は元のURLのまま読み込み、テンプレートは従来どおりlocalStorageから再開する。
 
 import { invoke } from '@tauri-apps/api/core';
 import { TIMELINE_API_URL } from '../config';
-import { logDebug } from '../logs/logging';
+import { logInfo } from '../logs/logging';
 
-export async function appendWonderFlowSeed(
-  src: string,
+/**
+ * WonderFlowの保存値(`#wfseed=`に付けるhex文字列)を取得する。取得できなければnull。
+ * `which`は、対象アイテムがWonderFlowのタイムライン上で次(`is_next`)か現在(`is_current`)か。
+ * 結果はINFOでログに残す(本番ビルドでも現地で確認できるように)。
+ */
+export async function fetchWonderFlowSeed(
   mediaId: string,
   which: 'next' | 'current',
-): Promise<string> {
+): Promise<string | null> {
   try {
-    const seed = await invoke<string | null>('wonderflow_webfeed_seed', {
+    const seed = await invoke<string>('wonderflow_webfeed_seed', {
       timelineUrl: TIMELINE_API_URL,
       mediaId,
       which,
     });
-    if (!seed) {
-      logDebug('WEBFEED', 'WonderFlowの再開位置が無いため従来どおり読み込む', { mediaId, which });
-      return src;
-    }
-    logDebug('WEBFEED', 'WonderFlowの再開位置を引き継いでWEB連携コンテンツを読み込む', { mediaId, which });
-    return `${src}#wfseed=${seed}`;
+    logInfo('WEBFEED', 'WonderFlowの再開位置を取得', { mediaId, which });
+    return seed;
   } catch (err) {
-    logDebug('WEBFEED', 'WonderFlowの再開位置の取得に失敗したため従来どおり読み込む', {
+    logInfo('WEBFEED', 'WonderFlowの再開位置を取得できず', {
       mediaId,
       which,
-      error: err instanceof Error ? err.message : String(err),
+      reason: typeof err === 'string' ? err : err instanceof Error ? err.message : String(err),
     });
-    return src;
+    return null;
   }
+}
+
+/** URLに`#wfseed=`を付ける(seedがnullなら元のURLのまま)。 */
+export function appendWonderFlowSeed(src: string, seed: string | null): string {
+  return seed ? `${src}#wfseed=${seed}` : src;
 }
