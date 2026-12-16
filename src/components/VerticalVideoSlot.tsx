@@ -5,6 +5,7 @@ import { useCurrentAsset } from '../hooks/useCurrentAsset';
 import { logWarn, logError, logDebug } from '../logs/logging';
 import { OptimizedVideo } from './OptimizedVideo';
 import { useAudioSettingsContext } from '../contexts/AudioSettingsContext';
+import { appendWonderFlowSeed } from '../utils/wonderflowSeed';
 
 const MAX_RETRY_COUNT = 5;
 const INITIAL_RETRY_DELAY_MS = 1000;
@@ -49,6 +50,16 @@ const isWebFeedAsset = (asset: any): boolean =>
 // iframeレイヤーで描画するアセット全般(外部リンクURL + WEB連携コンテンツ)
 const isIframeContentAsset = (asset: any): boolean =>
   isLinkAsset(asset) || isWebFeedAsset(asset);
+
+// URLにキャッシュバスター(_ts)を付ける。フラグメント(#wfseed=等)がある場合はその前に入れる
+// (末尾に付けるとクエリではなくフラグメントの一部になってしまうため)。
+const withCacheBuster = (src: string): string => {
+  const hashIndex = src.indexOf('#');
+  const base = hashIndex >= 0 ? src.slice(0, hashIndex) : src;
+  const hash = hashIndex >= 0 ? src.slice(hashIndex) : '';
+  const ts = Date.now();
+  return `${base}${base.includes('?') ? '&' : '?'}_ts=${ts}${hash}`;
+};
 
 // WEB連携コンテンツの展開先index.htmlが存在するまで最大約7.7秒リトライで待つ
 // (検証観点1: SSEイベント到達時点でプレイヤー側の展開が完了しているとは限らないため)
@@ -175,8 +186,7 @@ const VerticalVideoSlot: React.FC = () => {
       if (lastPreloadedSlotRef.current !== slotKey) {
         lastPreloadedSlotRef.current = slotKey;
 
-        const activate = () => {
-          const targetSrc = nextAsset.src as string;
+        const activate = (targetSrc: string) => {
           // WEB連携コンテンツにも毎回キャッシュバスターを付ける。付けないと同一アセットの
           // 再プリロード時にiframeのsrc文字列が完全に同一になり、Reactのkey(`iframe-${iframeSrc}`)が
           // 変化せずiframe要素が再生成(リロード)されない。その結果、テンプレート内部の記事
@@ -185,20 +195,21 @@ const VerticalVideoSlot: React.FC = () => {
           // どんどんズレが蓄積する不具合を引き起こしていた(Gido Issue #36、実機の
           // preloadLeadTimeMs計測で発覚)。URLエンコード修正(#36)によりTauriのasset protocolでも
           // クエリ文字列付きパスの相対解決に問題が無いことを確認済みなので安全に付けられる。
-          const ts = Date.now();
-          const srcToUse = targetSrc.includes('?') ? `${targetSrc}&_ts=${ts}` : `${targetSrc}?_ts=${ts}`;
-          setIframeSrc(srcToUse);
+          setIframeSrc(withCacheBuster(targetSrc));
           setIframeAssetId(nextAsset.id);
         };
 
         if (isWebFeedAsset(nextAsset)) {
           logDebug('WEBFEED', 'WEB連携コンテンツのプリロードを開始', { slotKey, rawPath: nextAsset.rawPath, src: nextAsset.src });
-          waitForWebFeedEntry(nextAsset.rawPath, nextAsset.id).then(exists => {
-            if (exists) activate();
+          waitForWebFeedEntry(nextAsset.rawPath, nextAsset.id).then(async exists => {
+            if (!exists) return;
+            // 記事の再開位置をWonderFlowに合わせる(取得できなければ元のURLのまま)
+            const seeded = await appendWonderFlowSeed(nextAsset.src as string, nextAsset.id, 'next');
+            activate(seeded);
           });
         } else {
           logDebug('CMS_DELIVERY', 'Preloading link content for upcoming slot', { slotKey, src: nextAsset.src });
-          activate();
+          activate(nextAsset.src as string);
         }
       }
     }
@@ -234,12 +245,14 @@ const VerticalVideoSlot: React.FC = () => {
       }
       setIframeActive(false);
       let cancelled = false;
-      waitForWebFeedEntry(asset.rawPath, asset.id).then(exists => {
+      waitForWebFeedEntry(asset.rawPath, asset.id).then(async exists => {
         if (cancelled || !exists) return;
+        // 記事の再開位置をWonderFlowに合わせる(プリロードが間に合わなかった場合。
+        // WonderFlow側が既にこの枠の再生を始めていると、1記事先から始まることがある)
+        const seeded = await appendWonderFlowSeed(asset.src, asset.id, 'current');
+        if (cancelled) return;
         // キャッシュバスターを付ける(理由は上のpreload effect内コメント参照)
-        const ts = Date.now();
-        const srcWithTs = asset.src.includes('?') ? `${asset.src}&_ts=${ts}` : `${asset.src}?_ts=${ts}`;
-        setIframeSrc(srcWithTs);
+        setIframeSrc(withCacheBuster(seeded));
         setIframeAssetId(asset.id);
         setIframeActive(true);
       });

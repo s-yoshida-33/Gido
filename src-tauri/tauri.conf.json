@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "Gido",
+        "create": false,
         "width": 3840,
         "height": 2160,
         "resizable": false,
