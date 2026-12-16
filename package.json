@@ -1,7 +1,7 @@
 {
   "name": "gido",
   "private": true,
-  "version": "1.8.20",
+  "version": "1.8.21",
   "type": "module",
   "description": "Floor guide display system",
   "author": "Toei Techno International Inc.",

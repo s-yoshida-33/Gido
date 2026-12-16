@@ -41,7 +41,16 @@ const DEFAULT_FLOOR_LAYOUT = {
   "4F": { columns: 2, rowsPerCol: 18 },
 };
 
-const SakaikitahanadaLayout: React.FC<LayoutProps> = ({
+export interface SakaikitahanadaLayoutProps extends LayoutProps {
+  /**
+   * Bundled floor maps to use instead of 堺北花田's own (e.g. for malls that
+   * reuse this layout). S3-synced maps in imageSettings still take precedence.
+   */
+  bundledFloorMaps?: Record<string, string>;
+}
+
+const SakaikitahanadaLayout: React.FC<SakaikitahanadaLayoutProps> = ({
+  bundledFloorMaps,
   shops,
   floor,
   floorLayout,
@@ -62,7 +71,9 @@ const SakaikitahanadaLayout: React.FC<LayoutProps> = ({
   const customFloorMap = floorId
     ? imageSettings?.floorMaps?.[floorId]
     : undefined;
-  const floorMap = customFloorMap || FLOOR_MAPS[floor] || floorMap1F;
+  const floorMaps = bundledFloorMaps ?? FLOOR_MAPS;
+  const floorMap =
+    customFloorMap || floorMaps[floor] || floorMaps["1F"] || floorMap1F;
 
   const videoWidthVh = TOP_HEIGHT_VH * (9 / 16);
   const listWidthVh = 100 - videoWidthVh;
