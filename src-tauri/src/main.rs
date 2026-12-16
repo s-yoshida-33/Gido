@@ -611,6 +611,140 @@ fn webfeed_entry_exists(path: String) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// WEB連携コンテンツの記事再開位置を WonderFlow に合わせる
+// ---------------------------------------------------------------------------
+//
+// 同じSTB上の WonderFlow は、テンプレートの「前回最後に表示した記事」(last_shown_id)を
+// `<data_dir>/web_state.json` にプレイリスト項目単位で保存し、ページURLの `#wfseed=` 経由で
+// `window.wonderFlow.getState` としてテンプレートへ渡している。Gido は独自の localStorage で
+// 再開位置を持っていたため、WonderFlow と表示中の記事がずれていた。
+// Gido はこのファイルを読み取り専用で参照し、iframe のURLに同じ `#wfseed=` を付け、
+// 下記のブリッジで `window.wonderFlow` を用意することで WonderFlow と同じ記事から再開する。
+// いずれかの段階で失敗した場合は何もせず、従来どおりテンプレートの localStorage にフォールバックする。
+
+/// すべてのフレームでページスクリプトより前に実行されるブリッジ。
+/// iframe 内かつURLに `#wfseed=<hex(utf8 json)>` がある場合だけ `window.wonderFlow` を定義する
+/// (WonderFlow 本体のブリッジと同じ契約)。setState は何もしない
+/// (WonderFlow の保存ファイルへは書き込まない。テンプレートは localStorage にも保存する)。
+const WONDERFLOW_STATE_BRIDGE_JS: &str = r#"
+(function () {
+  try {
+    if (window.top === window.self || window.wonderFlow) return;
+    var m = /[#&]wfseed=([0-9a-fA-F]+)/.exec(window.location.hash || '');
+    if (!m || m[1].length % 2 !== 0) return;
+    var hex = m[1];
+    var bytes = new Uint8Array(hex.length / 2);
+    for (var i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+    var state = JSON.parse(new TextDecoder().decode(bytes));
+    if (!state || typeof state !== 'object') return;
+    window.wonderFlow = {
+      getState: function (key) {
+        var v = state[key];
+        return typeof v === 'string' ? v : null;
+      },
+      setState: function () {}
+    };
+  } catch (e) { /* 失敗時はテンプレートの localStorage にフォールバック */ }
+})();
+"#;
+
+/// WonderFlow の保存ファイルの場所(WonderFlow の `AppSettings::data_dir()` と同じ規則)。
+fn wonderflow_web_state_path() -> std::path::PathBuf {
+    let dir = std::env::var("WONDER_FLOW_DATA_DIR")
+        .unwrap_or_else(|_| r"C:\SignageData".to_string());
+    std::path::Path::new(&dir).join("web_state.json")
+}
+
+/// WonderFlow の web_state.json から、指定スコープの値一覧をJSON文字列で返す。
+fn read_wonderflow_web_state(scope: &str) -> Option<String> {
+    let content = fs::read_to_string(wonderflow_web_state_path()).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+    let values = json.get("scopes")?.get(scope)?.get("values")?;
+    if values.as_object()?.is_empty() {
+        return None;
+    }
+    Some(values.to_string())
+}
+
+/// WonderFlow の `/api/timeline` から、`media_id` が一致するアイテムのスコープキー
+/// (`schedule_id:event_id:program_id:program_item_index`、WonderFlow の `scope_key_for` と同じ形)を求める。
+/// `which` が "next" なら `is_next`、"current" なら `is_current` のアイテムを優先し、
+/// 該当が無ければ `media_id` が一致するアイテムが1件だけの場合にそれを使う(曖昧なら None)。
+fn find_wonderflow_scope(timeline_json: &serde_json::Value, media_id: &str, which: &str) -> Option<String> {
+    let items: Vec<&serde_json::Value> = timeline_json
+        .get("timeline")?
+        .as_array()?
+        .iter()
+        .filter(|it| it.get("media_id").and_then(|v| v.as_str()) == Some(media_id))
+        .collect();
+    let flag = if which == "next" { "is_next" } else { "is_current" };
+    let item = items
+        .iter()
+        .find(|it| it.get(flag).and_then(|v| v.as_bool()) == Some(true))
+        .copied()
+        .or_else(|| if items.len() == 1 { Some(items[0]) } else { None })?;
+    Some(format!(
+        "{}:{}:{}:{}",
+        item.get("schedule_id")?.as_str()?,
+        item.get("event_id")?.as_str()?,
+        item.get("program_id").and_then(|v| v.as_str()).unwrap_or(""),
+        item.get("program_item_index")?.as_u64()?
+    ))
+}
+
+/// WEB連携コンテンツの iframe URL に付ける `#wfseed=` の値(hex(utf8 json))を返す。
+/// 取得できない場合は理由コードを Err で返す(呼び出し側はログに残し、従来どおりのURLのまま読み込む)。
+///   timeline_unavailable / timeline_invalid / item_not_found / no_saved_state
+/// メインスレッドを塞がないよう async とする。
+#[tauri::command]
+async fn wonderflow_webfeed_seed(timeline_url: String, media_id: String, which: String) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .map_err(|_| "timeline_unavailable".to_string())?;
+    let body = client
+        .get(&timeline_url)
+        .send()
+        .await
+        .map_err(|_| "timeline_unavailable".to_string())?
+        .text()
+        .await
+        .map_err(|_| "timeline_unavailable".to_string())?;
+    let timeline_json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "timeline_invalid".to_string())?;
+    let scope = find_wonderflow_scope(&timeline_json, &media_id, &which)
+        .ok_or_else(|| "item_not_found".to_string())?;
+    let values = read_wonderflow_web_state(&scope).ok_or_else(|| "no_saved_state".to_string())?;
+    Ok(values.bytes().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// メインウィンドウを tauri.conf.json の設定(`create: false`)から作成し、
+/// 全フレーム向けに WonderFlow 互換ブリッジを登録する。
+fn create_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .ok_or("no window config in tauri.conf.json")?
+        .clone();
+    match tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+        .initialization_script_for_all_frames(WONDERFLOW_STATE_BRIDGE_JS)
+        .build()
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // ブリッジ付きで作れなかった場合でも表示を止めないよう、従来どおりの設定だけで作り直す
+            let msg = format!("Failed to create main window with webfeed bridge, retrying without it: {}", e);
+            eprintln!("[WINDOW] {}", msg);
+            write_to_log_file_direct("WINDOW", &msg);
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
+            Ok(())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // S3 map sync commands
 // ---------------------------------------------------------------------------
 
@@ -1670,6 +1804,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            create_main_window(app)?;
+            Ok(())
+        })
         .on_window_event(|window, event| {
             // Prevent window from closing — kiosk mode.
             // The app can only be exited via the system tray "終了" menu.
@@ -1707,6 +1845,7 @@ fn main() {
             delete_image_file,
             read_image_file,
             webfeed_entry_exists,
+            wonderflow_webfeed_seed,
             get_system_info,
             quit_app,
             webview_ping,
@@ -1779,4 +1918,39 @@ fn main() {
             }
         }
     });
+}
+#[cfg(test)]
+mod wonderflow_seed_tests {
+    use super::find_wonderflow_scope;
+    use serde_json::json;
+
+    fn item(media: &str, idx: u64, program: Option<&str>, is_current: bool, is_next: bool) -> serde_json::Value {
+        json!({
+            "schedule_id": "s1", "event_id": "e1", "program_id": program,
+            "program_item_index": idx, "media_id": media,
+            "is_current": is_current, "is_next": is_next
+        })
+    }
+
+    #[test]
+    fn picks_is_next_item_when_media_appears_multiple_times() {
+        let tl = json!({ "timeline": [
+            item("m1", 0, Some("p1"), true, false),
+            item("m1", 3, Some("p1"), false, true),
+        ]});
+        assert_eq!(find_wonderflow_scope(&tl, "m1", "next").as_deref(), Some("s1:e1:p1:3"));
+        assert_eq!(find_wonderflow_scope(&tl, "m1", "current").as_deref(), Some("s1:e1:p1:0"));
+    }
+
+    #[test]
+    fn falls_back_to_single_match_and_rejects_ambiguous() {
+        let single = json!({ "timeline": [ item("m1", 2, None, false, false) ] });
+        assert_eq!(find_wonderflow_scope(&single, "m1", "next").as_deref(), Some("s1:e1::2"));
+        let ambiguous = json!({ "timeline": [
+            item("m1", 0, Some("p1"), false, false),
+            item("m1", 1, Some("p1"), false, false),
+        ]});
+        assert_eq!(find_wonderflow_scope(&ambiguous, "m1", "next"), None);
+        assert_eq!(find_wonderflow_scope(&single, "other", "next"), None);
+    }
 }

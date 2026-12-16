@@ -2,9 +2,10 @@
 import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useCurrentAsset } from '../hooks/useCurrentAsset';
-import { logWarn, logError, logDebug } from '../logs/logging';
+import { logWarn, logError, logDebug, logInfo } from '../logs/logging';
 import { OptimizedVideo } from './OptimizedVideo';
 import { useAudioSettingsContext } from '../contexts/AudioSettingsContext';
+import { appendWonderFlowSeed, fetchWonderFlowSeed } from '../utils/wonderflowSeed';
 
 const MAX_RETRY_COUNT = 5;
 const INITIAL_RETRY_DELAY_MS = 1000;
@@ -49,6 +50,16 @@ const isWebFeedAsset = (asset: any): boolean =>
 // iframeレイヤーで描画するアセット全般(外部リンクURL + WEB連携コンテンツ)
 const isIframeContentAsset = (asset: any): boolean =>
   isLinkAsset(asset) || isWebFeedAsset(asset);
+
+// URLにキャッシュバスター(_ts)を付ける。フラグメント(#wfseed=等)がある場合はその前に入れる
+// (末尾に付けるとクエリではなくフラグメントの一部になってしまうため)。
+const withCacheBuster = (src: string): string => {
+  const hashIndex = src.indexOf('#');
+  const base = hashIndex >= 0 ? src.slice(0, hashIndex) : src;
+  const hash = hashIndex >= 0 ? src.slice(hashIndex) : '';
+  const ts = Date.now();
+  return `${base}${base.includes('?') ? '&' : '?'}_ts=${ts}${hash}`;
+};
 
 // WEB連携コンテンツの展開先index.htmlが存在するまで最大約7.7秒リトライで待つ
 // (検証観点1: SSEイベント到達時点でプレイヤー側の展開が完了しているとは限らないため)
@@ -163,6 +174,31 @@ const VerticalVideoSlot: React.FC = () => {
     return () => window.removeEventListener('message', handleMessage);
   }, [iframeSrc, iframeActive, sendWebfeedActivate]);
 
+  // 0. 次のアセットがWEB連携コンテンツだと判明した時点で、WonderFlowの保存値(記事の再開位置)を
+  // 先に取得しておく。WonderFlowは枠の再生開始から約1.5秒で保存値を「今回の最初の記事」に
+  // 書き換えるため、枠が始まってから読むと1記事先から始まってしまう。今の枠を再生している間なら、
+  // 次の枠の保存値は「前回最後に表示した記事」のまま。iframeのプリロード(1.)は今の枠もiframe対象だと
+  // 動かない(WEB連携コンテンツが連続するタイムライン)ため、それとは独立して行う。
+  const prefetchedSeedRef = React.useRef<{ mediaId: string; seed: Promise<string | null> } | null>(null);
+  React.useEffect(() => {
+    if (!nextAsset || !isWebFeedAsset(nextAsset)) return;
+    if (prefetchedSeedRef.current?.mediaId === nextAsset.id) return;
+    prefetchedSeedRef.current = {
+      mediaId: nextAsset.id,
+      seed: fetchWonderFlowSeed(nextAsset.id, 'next'),
+    };
+  }, [nextAsset]);
+
+  // 指定アセット向けに先取りした保存値があればそれを、無ければ今から取得する
+  const resolveSeed = React.useCallback(
+    (mediaId: string, which: 'next' | 'current'): { seed: Promise<string | null>; source: 'prefetch' | 'live' } => {
+      const pre = prefetchedSeedRef.current;
+      if (pre && pre.mediaId === mediaId) return { seed: pre.seed, source: 'prefetch' };
+      return { seed: fetchWonderFlowSeed(mediaId, which), source: 'live' };
+    },
+    [],
+  );
+
   // 1. 次のアセットがURL/WEB連携コンテンツだと判明した瞬間に裏側で事前読み込みを開始する
   // (※どちらもロードに時間がかかるため、引き続きプリロードを行います。WEB連携コンテンツは
   // 展開先ファイルの存在確認が取れてからiframeへ読み込む)
@@ -175,8 +211,7 @@ const VerticalVideoSlot: React.FC = () => {
       if (lastPreloadedSlotRef.current !== slotKey) {
         lastPreloadedSlotRef.current = slotKey;
 
-        const activate = () => {
-          const targetSrc = nextAsset.src as string;
+        const activate = (targetSrc: string) => {
           // WEB連携コンテンツにも毎回キャッシュバスターを付ける。付けないと同一アセットの
           // 再プリロード時にiframeのsrc文字列が完全に同一になり、Reactのkey(`iframe-${iframeSrc}`)が
           // 変化せずiframe要素が再生成(リロード)されない。その結果、テンプレート内部の記事
@@ -185,24 +220,28 @@ const VerticalVideoSlot: React.FC = () => {
           // どんどんズレが蓄積する不具合を引き起こしていた(Gido Issue #36、実機の
           // preloadLeadTimeMs計測で発覚)。URLエンコード修正(#36)によりTauriのasset protocolでも
           // クエリ文字列付きパスの相対解決に問題が無いことを確認済みなので安全に付けられる。
-          const ts = Date.now();
-          const srcToUse = targetSrc.includes('?') ? `${targetSrc}&_ts=${ts}` : `${targetSrc}?_ts=${ts}`;
-          setIframeSrc(srcToUse);
+          setIframeSrc(withCacheBuster(targetSrc));
           setIframeAssetId(nextAsset.id);
         };
 
         if (isWebFeedAsset(nextAsset)) {
           logDebug('WEBFEED', 'WEB連携コンテンツのプリロードを開始', { slotKey, rawPath: nextAsset.rawPath, src: nextAsset.src });
-          waitForWebFeedEntry(nextAsset.rawPath, nextAsset.id).then(exists => {
-            if (exists) activate();
+          // 記事の再開位置をWonderFlowに合わせる(取得できなければ元のURLのまま)。
+          // 0.の先取り分を同期的に確保してから待つ(待っている間に次の先取りで上書きされても影響しない)
+          const { seed, source } = resolveSeed(nextAsset.id, 'next');
+          waitForWebFeedEntry(nextAsset.rawPath, nextAsset.id).then(async exists => {
+            if (!exists) return;
+            const seedValue = await seed;
+            logInfo('WEBFEED', 'WEB連携コンテンツを読み込む(プリロード)', { mediaId: nextAsset.id, seeded: !!seedValue, source });
+            activate(appendWonderFlowSeed(nextAsset.src as string, seedValue));
           });
         } else {
           logDebug('CMS_DELIVERY', 'Preloading link content for upcoming slot', { slotKey, src: nextAsset.src });
-          activate();
+          activate(nextAsset.src as string);
         }
       }
     }
-  }, [asset?.id, asset?.startTime, nextAsset?.id, nextAsset?.src]);
+  }, [asset?.id, asset?.startTime, nextAsset?.id, nextAsset?.src, resolveSeed]);
 
   // 2. ブラウザが描画する直前に、iframeを前面（アクティブ）に切り替える
   // WEB連携コンテンツはプリロードが間に合わなかった場合に備え、活性化前に展開先ファイルの
@@ -234,12 +273,17 @@ const VerticalVideoSlot: React.FC = () => {
       }
       setIframeActive(false);
       let cancelled = false;
-      waitForWebFeedEntry(asset.rawPath, asset.id).then(exists => {
+      // 記事の再開位置をWonderFlowに合わせる。0.で先取りした保存値を同期的に確保する
+      // (直後に0.が次の枠の先取りで上書きするため)。先取りが無い場合だけ今から取得するが、
+      // WonderFlowが既にこの枠の再生を始めていると1記事先から始まることがある。
+      const { seed, source } = resolveSeed(asset.id, 'current');
+      waitForWebFeedEntry(asset.rawPath, asset.id).then(async exists => {
         if (cancelled || !exists) return;
+        const seedValue = await seed;
+        if (cancelled) return;
+        logInfo('WEBFEED', 'WEB連携コンテンツを読み込む', { mediaId: asset.id, seeded: !!seedValue, source });
         // キャッシュバスターを付ける(理由は上のpreload effect内コメント参照)
-        const ts = Date.now();
-        const srcWithTs = asset.src.includes('?') ? `${asset.src}&_ts=${ts}` : `${asset.src}?_ts=${ts}`;
-        setIframeSrc(srcWithTs);
+        setIframeSrc(withCacheBuster(appendWonderFlowSeed(asset.src, seedValue)));
         setIframeAssetId(asset.id);
         setIframeActive(true);
       });
@@ -247,7 +291,7 @@ const VerticalVideoSlot: React.FC = () => {
     }
 
     setIframeActive(false);
-  }, [asset?.id, asset?.mediaType, asset?.src, iframeAssetId, iframeSrc]);
+  }, [asset?.id, asset?.mediaType, asset?.src, iframeAssetId, iframeSrc, resolveSeed]);
 
   // 3. 今のコンテンツも次のコンテンツもiframe対象でなくなった場合、速やかにiframeを破棄してメモリを空ける
   React.useEffect(() => {
