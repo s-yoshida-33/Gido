@@ -3,6 +3,7 @@
 #   # Upload maps (default)
 #   powershell -ExecutionPolicy Bypass -File .\build\upload-maps.ps1 -MallId "sakaikitahanada"
 #   powershell -ExecutionPolicy Bypass -File .\build\upload-maps.ps1 -MallId "sakaikitahanada" -MediaType maps
+#   powershell -ExecutionPolicy Bypass -File .\build\upload-maps.ps1 -MallId "tendo" -MediaType maps
 #
 #   # Upload open-time image
 #   powershell -ExecutionPolicy Bypass -File .\build\upload-maps.ps1 -MallId "sakaikitahanada" -MediaType open-times
@@ -68,7 +69,7 @@ $ErrorActionPreference = "Stop"
 
 # Require MallId
 if ([string]::IsNullOrWhiteSpace($MallId)) {
-    Write-Host "Mall ID (e.g. sakaikitahanada, suzaka): " -NoNewline
+    Write-Host "Mall ID (e.g. sakaikitahanada, suzaka, tendo): " -NoNewline
     $MallId = Read-Host
     if ([string]::IsNullOrWhiteSpace($MallId)) {
         Write-Host "Error: Mall ID is required." -ForegroundColor Red
