@@ -11,7 +11,7 @@ export const APP_CONFIG = {
 
   // Layout configuration (4K display assumed)
   listHeightVh: (800 / 2160) * 100, // ≒ 37vh
-  maxColumns: 3,
+  maxColumns: 4, // 店舗一覧の最大列数（設定画面で大きい値を入れてもこの値で頭打ち）
   minColumns: 2,
   approxRowsPerCol: 20,
   showGenreMemo: true,
