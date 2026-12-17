@@ -205,6 +205,12 @@ const ShopList: React.FC<ShopListProps> = ({
       return Math.min(maxColumns, safe);
     })();
 
+    // 番号欄の幅：4列以上のときだけ狭くする（1〜3列は従来どおり）
+    const numberColWidth =
+      effectiveColumns >= 4
+        ? APP_CONFIG.numberColWidthEmCompact
+        : APP_CONFIG.numberColWidthEm;
+
     // Determine base rows per column
     const baseRowsPerCol = (() => {
       if (rowsPerColumn && rowsPerColumn > 0) return rowsPerColumn;
@@ -399,7 +405,7 @@ const ShopList: React.FC<ShopListProps> = ({
                             <span
                               style={{
                                 display: "inline-block",
-                                width: "4em",
+                                width: numberColWidth,
                                 textAlign: "left",
                               }}
                             >
