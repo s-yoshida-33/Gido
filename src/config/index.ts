@@ -16,6 +16,8 @@ export const APP_CONFIG = {
   approxRowsPerCol: 20,
   showGenreMemo: true,
   numberColWidthVmin: 6,
+  numberColWidthEm: "4em", // 店舗一覧の番号欄の幅（1〜3列）
+  numberColWidthEmCompact: "3em", // 店舗一覧の番号欄の幅（4列のとき）
   fontSizeVmin: 1.05,
 };
 
