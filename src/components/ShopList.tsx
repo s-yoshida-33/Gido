@@ -11,6 +11,7 @@ import "../styles/ShopList.css";
 import { logError, logDebug } from "../logs/logging";
 import { DEFAULT_GENRE_MAPPINGS, type GenreMappings, DEFAULT_GENRE_CONFIG, type GenreMemoSettings, DEFAULT_GENRE_MEMO_SETTINGS } from "../types/genreSettings";
 import type { ShopSettings } from "../types/shopSettings";
+import { getDisplayShopName } from "../types/shopSettings";
 
 type ColumnPadding = {
   top?: number;
@@ -425,7 +426,7 @@ const ShopList: React.FC<ShopListProps> = ({
                               marginRight: "0.5em",
                             }}
                           >
-                            {s.name}
+                            {getDisplayShopName(s.name, shopConfig?.nameHiddenChars)}
                           </span>
                         </div>
                       );
@@ -517,7 +518,7 @@ const ShopList: React.FC<ShopListProps> = ({
                 </span>
               )}
             </span>
-            <span>{s.name}</span>
+            <span>{getDisplayShopName(s.name, shopConfig?.nameHiddenChars)}</span>
           </div>
           );
         })}
