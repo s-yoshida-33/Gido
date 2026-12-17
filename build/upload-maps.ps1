@@ -69,7 +69,7 @@ $ErrorActionPreference = "Stop"
 
 # Require MallId
 if ([string]::IsNullOrWhiteSpace($MallId)) {
-    Write-Host "Mall ID (e.g. sakaikitahanada, suzaka, tendo): " -NoNewline
+    Write-Host "Mall ID (e.g. sakaikitahanada, suzaka, tendo, tendo-v): " -NoNewline
     $MallId = Read-Host
     if ([string]::IsNullOrWhiteSpace($MallId)) {
         Write-Host "Error: Mall ID is required." -ForegroundColor Red
