@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { fetchShopsFromBridge } from "../api/bridgeClient";
 import type { Shop } from "../types/shop";
-import type { ShopSettings } from "../types/shopSettings";
+import type { ShopDisplaySetting, ShopSettings } from "../types/shopSettings";
+import { getDisplayShopName } from "../types/shopSettings";
 
 interface ShopSettingsTabProps {
   shopSettings: ShopSettings;
@@ -31,22 +32,33 @@ export const ShopSettingsTab: React.FC<ShopSettingsTabProps> = ({
 
   const selectedShop = shops.find(s => s.shopId === selectedShopId);
 
-  const handleSettingChange = (val: string) => {
+  const handleSettingChange = (key: keyof ShopDisplaySetting, val: string) => {
     if (!selectedShopId) return;
-    const num = val === "" ? undefined : parseInt(val, 10);
-    
+    const parsed = val === "" ? undefined : parseInt(val, 10);
+    // 空欄・数値でない・負の値は「未設定（すべて表示）」として扱う
+    const num = parsed === undefined || Number.isNaN(parsed) || parsed < 0 ? undefined : parsed;
+
     onChangeShopSettings({
         ...shopSettings,
         [selectedShopId]: {
             ...shopSettings[selectedShopId],
-            genreMemoMaxItems: num
+            [key]: num
         }
     });
   };
 
-  const currentSetting = selectedShopId && shopSettings[selectedShopId] 
-      ? shopSettings[selectedShopId]?.genreMemoMaxItems 
-      : undefined;
+  const currentShopSetting = selectedShopId ? shopSettings[selectedShopId] : undefined;
+  const currentSetting = currentShopSetting?.genreMemoMaxItems;
+  const currentNameHiddenChars = currentShopSetting?.nameHiddenChars;
+
+  const inputStyle: React.CSSProperties = {
+      width: "100%",
+      padding: "8px",
+      borderRadius: 4,
+      border: "1px solid rgba(255,255,255,0.2)",
+      backgroundColor: "rgba(255,255,255,0.1)",
+      color: "#fff"
+  };
 
   return (
     <div style={{ color: "#fff", display: "flex", flexDirection: "column", height: "100%" }}>
@@ -156,17 +168,26 @@ export const ShopSettingsTab: React.FC<ShopSettingsTabProps> = ({
                             type="number" 
                             min="0"
                             value={currentSetting ?? ""} 
-                            onChange={e => handleSettingChange(e.target.value)}
+                            onChange={e => handleSettingChange("genreMemoMaxItems", e.target.value)}
                             placeholder="すべて表示"
-                            style={{ 
-                                width: "100%", 
-                                padding: "8px", 
-                                borderRadius: 4, 
-                                border: "1px solid rgba(255,255,255,0.2)",
-                                backgroundColor: "rgba(255,255,255,0.1)",
-                                color: "#fff"
-                            }}
+                            style={inputStyle}
                         />
+                        <label style={{ display: "block", fontSize: 13, margin: "16px 0 8px 0" }}>
+                            ショップ名非表示文字数 (空欄: すべて表示)
+                        </label>
+                        <input
+                            type="number"
+                            min="0"
+                            value={currentNameHiddenChars ?? ""}
+                            onChange={e => handleSettingChange("nameHiddenChars", e.target.value)}
+                            placeholder="すべて表示"
+                            style={inputStyle}
+                        />
+                        {currentNameHiddenChars ? (
+                            <div style={{ fontSize: 13, marginTop: 8, color: "rgba(255,255,255,0.8)" }}>
+                                表示: {getDisplayShopName(selectedShop.name, currentNameHiddenChars)}
+                            </div>
+                        ) : null}
                     </div>
                 </div>
             ) : (
