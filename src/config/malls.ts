@@ -157,6 +157,39 @@ export const MALL_CONFIGS: Record<MallId, MallConfig> = {
       "総合スーパー/その他": "Other",
     },
   },
+  "tendo-v": {
+    id: "tendo-v",
+    name: "天童（縦）",
+    floors: ["1F"],
+    defaultFloor: "1F",
+    defaultFloorLayout: {
+      "1F": { columns: 3, rowsPerCol: 20 },
+    },
+    videoOrientation: "vertical",
+    hasOpenTimeImage: true,
+    genreOrder: [
+      "ファッション",
+      "グッズ",
+      "グルメ",
+      "食料品",
+      "サービス",
+      "スポーツ＆アウトドア",
+      "エンターテインメント",
+      "クリニック",
+      "総合スーパー/その他",
+    ],
+    genreEnglish: {
+      "ファッション": "Fashion",
+      "グッズ": "Goods",
+      "グルメ": "Dining",
+      "食料品": "Grocery",
+      "サービス": "Services",
+      "スポーツ＆アウトドア": "Sports & Outdoor",
+      "エンターテインメント": "Entertainment",
+      "クリニック": "Clinic",
+      "総合スーパー/その他": "Other",
+    },
+  },
 };
 
 /** All available mall IDs */

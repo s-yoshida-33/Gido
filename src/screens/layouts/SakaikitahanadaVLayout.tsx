@@ -44,7 +44,18 @@ const DEFAULT_FLOOR_LAYOUT = {
 const SHOP_LIST_WIDTH_VW = (960 / 3840) * 100;   // 25%
 const MAP_WIDTH_VW = (2115 / 3840) * 100;         // ~55.08%
 
-const SakaikitahanadaVLayout: React.FC<LayoutProps> = ({
+export interface SakaikitahanadaVLayoutProps extends LayoutProps {
+  /**
+   * Bundled floor maps / open-time image to use instead of 堺北花田's own (for malls that
+   * reuse this layout). S3-synced images in imageSettings still take precedence.
+   */
+  bundledFloorMaps?: Record<string, string>;
+  bundledOpenTimeImage?: string;
+}
+
+const SakaikitahanadaVLayout: React.FC<SakaikitahanadaVLayoutProps> = ({
+  bundledFloorMaps,
+  bundledOpenTimeImage,
   shops,
   floor,
   floorLayout,
@@ -65,7 +76,9 @@ const SakaikitahanadaVLayout: React.FC<LayoutProps> = ({
   const customFloorMap = floorId
     ? imageSettings?.floorMaps?.[floorId]
     : undefined;
-  const floorMap = customFloorMap || FLOOR_MAPS[floor] || floorMap2F;
+  const floorMaps = bundledFloorMaps ?? FLOOR_MAPS;
+  const floorMap =
+    customFloorMap || floorMaps[floor] || Object.values(floorMaps)[0] || floorMap2F;
 
   const banner = imageSettings?.banner ?? DEFAULT_BANNER_SETTINGS;
 
@@ -282,7 +295,7 @@ const SakaikitahanadaVLayout: React.FC<LayoutProps> = ({
         >
           <img
             ref={openTimeImageRef}
-            src={imageSettings?.openTimeImage || openTimeImage}
+            src={imageSettings?.openTimeImage || bundledOpenTimeImage || openTimeImage}
             alt="Open Time"
             style={{
               maxWidth: "100%",
